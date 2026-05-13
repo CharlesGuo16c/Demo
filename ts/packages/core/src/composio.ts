@@ -373,8 +373,11 @@ export class Composio<
     );
 
     // Check for the latest version of the Composio SDK from NPM.
+    // Deferred to next tick so the async executor's immediate DNS/TCP setup doesn't block construction.
     if (!this.config.disableVersionCheck) {
-      checkForLatestVersionFromNPM(version);
+      setTimeout(() => {
+        checkForLatestVersionFromNPM(version);
+      }, 0);
     }
   }
 
