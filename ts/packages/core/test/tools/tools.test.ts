@@ -12,6 +12,7 @@ import {
 } from '../utils/toolExecuteUtils';
 import { MockProvider } from '../utils/mocks/provider.mock';
 import { ValidationError } from '../../src/errors/ValidationErrors';
+import { ToolListParamsSchema } from '../../src/types/tool.types';
 
 describe('Tools', () => {
   const context = createTestContext();
@@ -83,7 +84,6 @@ describe('Tools', () => {
 
       expect(mockClient.tools.list).toHaveBeenCalledWith({
         toolkit_slug: 'github',
-        important: 'true',
         toolkit_versions: 'latest',
       });
     });
@@ -146,7 +146,6 @@ describe('Tools', () => {
 
       expect(mockClient.tools.list).toHaveBeenCalledWith({
         toolkit_slug: 'todoist',
-        important: 'true',
         scopes: ['task:add', 'task:read'],
         toolkit_versions: 'latest',
       });
@@ -601,6 +600,48 @@ describe('Tools', () => {
       expect(getRawComposioToolBySlugSpy).toHaveBeenCalledWith(slug, {
         modifySchema: schemaModifier,
       });
+    });
+
+    it('should auto-apply important: true for toolkits-only tools.get queries', async () => {
+      const userId = 'test-user';
+      const filters = { toolkits: ['github'] };
+
+      const getRawComposioToolsSpy = vi.spyOn(context.tools, 'getRawComposioTools');
+      getRawComposioToolsSpy.mockResolvedValueOnce([toolMocks.transformedTool as unknown as Tool]);
+      context.mockProvider.wrapTools.mockReturnValueOnce('wrapped-tools-collection');
+
+      await context.tools.get(userId, filters);
+
+      expect(getRawComposioToolsSpy).toHaveBeenCalledWith(
+        { toolkits: ['github'], important: true },
+        { modifySchema: undefined }
+      );
+    });
+
+    it('should respect explicit important: false on tools.get', async () => {
+      const userId = 'test-user';
+      const filters: ToolListParams = { toolkits: ['github'], important: false };
+
+      const getRawComposioToolsSpy = vi.spyOn(context.tools, 'getRawComposioTools');
+      getRawComposioToolsSpy.mockResolvedValueOnce([toolMocks.transformedTool as unknown as Tool]);
+      context.mockProvider.wrapTools.mockReturnValueOnce('wrapped-tools-collection');
+
+      await context.tools.get(userId, filters);
+
+      expect(getRawComposioToolsSpy).toHaveBeenCalledWith(filters, { modifySchema: undefined });
+    });
+
+    it('should not auto-apply important when limit is provided', async () => {
+      const userId = 'test-user';
+      const filters: ToolListParams = { toolkits: ['github'], limit: 10 };
+
+      const getRawComposioToolsSpy = vi.spyOn(context.tools, 'getRawComposioTools');
+      getRawComposioToolsSpy.mockResolvedValueOnce([toolMocks.transformedTool as unknown as Tool]);
+      context.mockProvider.wrapTools.mockReturnValueOnce('wrapped-tools-collection');
+
+      await context.tools.get(userId, filters);
+
+      expect(getRawComposioToolsSpy).toHaveBeenCalledWith(filters, { modifySchema: undefined });
     });
   });
 
@@ -1423,7 +1464,6 @@ describe('Tools', () => {
 
         expect(mockClient.tools.list).toHaveBeenCalledWith({
           toolkit_slug: 'github',
-          important: 'true',
           toolkit_versions: '20251201_03',
         });
       });
@@ -1448,7 +1488,6 @@ describe('Tools', () => {
 
         expect(mockClient.tools.list).toHaveBeenCalledWith({
           toolkit_slug: 'github',
-          important: 'true',
           toolkit_versions: {
             github: '20251201_01',
             slack: 'latest',
@@ -1501,6 +1540,80 @@ describe('Tools', () => {
         expect(mockClient.tools.list).toHaveBeenCalledWith({
           search: 'create issue',
           toolkit_versions: 'latest',
+        });
+      });
+
+      describe('per-call toolkitVersions override', () => {
+        it.each<['string' | 'object', ToolListParams['toolkitVersions']]>([
+          ['string', 'latest'],
+          ['object', { github: 'latest', slack: '20251201_03' }],
+        ])('should forward per-call toolkitVersions (%s form)', async (_form, value) => {
+          mockClient.tools.list.mockResolvedValueOnce({
+            items: [toolMocks.rawTool],
+            totalPages: 1,
+          });
+
+          await context.tools.getRawComposioTools({
+            toolkits: ['github'],
+            toolkitVersions: value,
+          });
+
+          expect(mockClient.tools.list).toHaveBeenCalledWith({
+            toolkit_slug: 'github',
+            toolkit_versions: value,
+          });
+        });
+
+        it('should fall back to SDK-init toolkitVersions when not in query', async () => {
+          const mockProvider = new MockProvider();
+          const tools = new Tools(mockClient as unknown as ComposioClient, {
+            provider: mockProvider,
+            toolkitVersions: { github: '20251201_07' },
+          });
+
+          mockClient.tools.list.mockResolvedValueOnce({
+            items: [toolMocks.rawTool],
+            totalPages: 1,
+          });
+
+          await tools.getRawComposioTools({ toolkits: ['github'] });
+
+          expect(mockClient.tools.list).toHaveBeenCalledWith({
+            toolkit_slug: 'github',
+            toolkit_versions: { github: '20251201_07' },
+          });
+        });
+
+        it('should not leak per-call override into subsequent calls', async () => {
+          const mockProvider = new MockProvider();
+          const tools = new Tools(mockClient as unknown as ComposioClient, {
+            provider: mockProvider,
+            toolkitVersions: 'latest',
+          });
+
+          mockClient.tools.list.mockResolvedValueOnce({
+            items: [toolMocks.rawTool],
+            totalPages: 1,
+          });
+          mockClient.tools.list.mockResolvedValueOnce({
+            items: [toolMocks.rawTool],
+            totalPages: 1,
+          });
+
+          await tools.getRawComposioTools({
+            toolkits: ['github'],
+            toolkitVersions: { github: '20251201_03' },
+          });
+          await tools.getRawComposioTools({ toolkits: ['github'] });
+
+          expect(mockClient.tools.list).toHaveBeenNthCalledWith(1, {
+            toolkit_slug: 'github',
+            toolkit_versions: { github: '20251201_03' },
+          });
+          expect(mockClient.tools.list).toHaveBeenNthCalledWith(2, {
+            toolkit_slug: 'github',
+            toolkit_versions: 'latest',
+          });
         });
       });
     });
@@ -1799,7 +1912,6 @@ describe('Tools', () => {
 
         expect(mockClient.tools.list).toHaveBeenCalledWith({
           toolkit_slug: 'github',
-          important: 'true',
           toolkit_versions: {
             github: '20251201_08',
             slack: 'latest',
@@ -1830,7 +1942,6 @@ describe('Tools', () => {
 
         expect(mockClient.tools.list).toHaveBeenCalledWith({
           toolkit_slug: 'github',
-          important: 'true',
           toolkit_versions: {
             github: '20251201_04', // user config wins
             gmail: '20251201_05', // from user config
@@ -1858,7 +1969,6 @@ describe('Tools', () => {
 
         expect(mockClient.tools.list).toHaveBeenCalledWith({
           toolkit_slug: 'github',
-          important: 'true',
           toolkit_versions: '20251201_09', // global version ignores env vars
         });
       });
@@ -2104,5 +2214,23 @@ describe('Tools', () => {
         });
       });
     });
+  });
+});
+
+describe('ToolListParamsSchema', () => {
+  it('should accept toolkitVersions as the literal "latest"', () => {
+    const result = ToolListParamsSchema.safeParse({
+      toolkits: ['github'],
+      toolkitVersions: 'latest',
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('should accept toolkitVersions as a record of slug -> version', () => {
+    const result = ToolListParamsSchema.safeParse({
+      toolkits: ['github'],
+      toolkitVersions: { github: '20251201_03' },
+    });
+    expect(result.success).toBe(true);
   });
 });
